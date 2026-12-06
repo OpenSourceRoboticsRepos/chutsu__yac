@@ -153,7 +153,8 @@ AprilGrid detection (first run only, about 2900 + 2900 images): 79 s.
 ## How to reproduce
 
 ```
-cd /data/ecervera/OSRR/IROS/2023/repos/chutsu__yac
+git clone -b osrr-replication https://github.com/OpenSourceRoboticsRepos/chutsu__yac.git
+cd chutsu__yac
 DOCKER_BUILDKIT=1 docker build --progress=plain -f docker/Dockerfile.demo -t osrr/chutsu__yac:demo .
 docker/fetch_euroc_calib.sh /data/ecervera/replication_scratch/chutsu__yac/euroc     # ~1 GB
 docker run --rm --cpus=3 --name osrr_yac -v /data/ecervera/replication_scratch/chutsu__yac/euroc:/data/euroc osrr/chutsu__yac:demo

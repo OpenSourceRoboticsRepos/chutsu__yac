@@ -1,0 +1,56 @@
+# yac (IROS 2023, "Accurate and Interactive Visual-Inertial Sensor Calibration with
+# Next-Best-View and Next-Best-Trajectory Suggestion") - headless CPU replication image.
+#
+# Builds libyac (camera / camera-IMU calibration, NBV + NBT) + its unit tests from the local checkout
+# (branch iros2023) on Ubuntu 20.04, the platform the deps scripts are written for. No ROS needed.
+#
+# Build (from the repo root):
+#   DOCKER_BUILDKIT=1 docker build --progress=plain -f docker/Dockerfile.demo -t osrr/chutsu__yac:demo .
+# Data (EuRoC cam_april + imu_april, ~1 GB, range-extracted from the ETH Research Collection):
+#   docker/fetch_euroc_calib.sh /path/to/euroc
+# Run the demo (unit tests incl. NBV/NBT + full EuRoC camera and camera-IMU calibration):
+#   docker run --rm --cpus=3 --name osrr_yac -v /path/to/euroc:/data/euroc osrr/chutsu__yac:demo
+# Synthetic-only subset (no dataset needed): add  -e YAC_DEMO_SKIP_EUROC=1
+FROM ubuntu:20.04
+SHELL ["/bin/bash", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git ca-certificates wget unzip lsb-release sudo pkg-config \
+      libeigen3-dev libsuitesparse-dev libceres-dev libgoogle-glog-dev libgflags-dev \
+      libopencv-dev libyaml-cpp-dev libtbb-dev libomp-dev python3 python3-numpy python3-yaml \
+    && rm -rf /var/lib/apt/lists/*
+
+# AprilTag libraries into /opt/yac (deps/scripts/install_apriltag{,3}.bash equivalents)
+#  - AprilTags (Kaess C++): upstream fetches github.com/chutsu/apriltag, which no longer exists (404);
+#    docker/apriltags_shim/build_apriltags.sh rebuilds it from the author's copy in chutsu/cartesian.
+#  - AprilRobotics/apriltag (AprilTag 3, C): pinned to v3.3.0 (2023) instead of master.
+ARG APRILTAG3_TAG=v3.3.0
+COPY docker/apriltags_shim /opt/yac/shim
+RUN mkdir -p /opt/yac/src && bash /opt/yac/shim/build_apriltags.sh /opt/yac \
+ && cd /opt/yac/src && git clone --quiet --branch ${APRILTAG3_TAG} --depth 1 https://github.com/AprilRobotics/apriltag apriltag3 \
+ && cd apriltag3 && mkdir -p build && cd build \
+ && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/yac -DBUILD_PYTHON_WRAPPER=OFF -DBUILD_EXAMPLES=OFF \
+ && make -j3 && make install
+
+# boost/math (chi-squared, calib_loss.cpp) is pulled in by ros-perception in the upstream image
+RUN apt-get update && apt-get install -y --no-install-recommends libboost-dev && rm -rf /var/lib/apt/lists/*
+
+# yac library, tests and demos (Release; at most 3 jobs)
+COPY yac /usr/local/src/yac/yac
+COPY cmake /usr/local/src/yac/cmake
+WORKDIR /usr/local/src/yac
+RUN mkdir -p build && cd build \
+ && cmake ../yac -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/yac \
+ && make -j3 && make install
+ENV LD_LIBRARY_PATH=/opt/yac/lib PATH=/opt/yac/bin:${PATH} OMP_NUM_THREADS=3
+
+# Replication driver: EuRoC batch vs NBV camera calibration + camera-IMU calibration
+COPY docker/yac_euroc_demo.cpp /opt/yac/demo/
+RUN cd /opt/yac/demo && g++ -O2 -std=c++17 -fopenmp yac_euroc_demo.cpp -o /opt/yac/bin/yac_euroc_demo \
+      -I/opt/yac/include/yac -I/opt/yac/include -I/usr/include/eigen3 -I/usr/include/opencv4 -I/usr/include/suitesparse \
+      -L/opt/yac/lib -lyac -lceres -lglog -lgflags -lyaml-cpp -lapriltag -lapriltags \
+      $(pkg-config --libs opencv4) -lcholmod -lspqr -lsuitesparseconfig -ltbb -lpthread
+
+COPY docker/run_demo.sh docker/compare_euroc.py /opt/yac/demo/
+CMD ["bash", "/opt/yac/demo/run_demo.sh"]
